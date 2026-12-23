@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>squirrel spotlight</title>
+<style>
+  :root { --bg: #faf9f7; --fg: #1d1b18; --muted: #8a857d; --line: #e8e5e0;
+          --accent: #b0602c; --accent-soft: #f6e6d8; --mark: #ffe9a8; --code: #f1efeb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #2b2926; --fg: #d4cfc7; --muted: #958f86; --line: #45413c;
+            --accent: #c98a60; --accent-soft: #46382e; --mark: #5e5233; --code: #33312d; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body { color: var(--fg); font: 15px/1.45 -apple-system, system-ui, sans-serif; -webkit-user-select: none; cursor: default; }
+  .box { background: var(--bg); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .in { display: flex; align-items: center; gap: 10px; padding: 14px 18px; }
+  .in .ico { font-size: 22px; }
+  .chip { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+  .chip:empty { display: none; }
+  #q { flex: 1; border: 0; outline: none; background: transparent; color: var(--fg); font: inherit; font-size: 24px; -webkit-user-select: text; }
+  #q::placeholder { color: var(--muted); }
+  #list:not(:empty), #pv:not(:empty) { border-top: 1px solid var(--line); }
+  #list { padding: 6px; }
+  .r { display: flex; gap: 12px; align-items: center; padding: 9px 12px; border-radius: 9px; }
+  .r.sel { background: var(--accent-soft); }
+  .r .t { width: 20px; text-align: center; flex: none; }
+  .r .k { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+  .r .g { color: var(--muted); font-weight: 500; }
+  .r .v { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: right; }
+  .r .tag { font-size: 12px; color: var(--accent); }
+  .r .t img { width: 22px; height: 22px; vertical-align: middle; }
+  .r .k.big { font-size: 17px; max-width: 80%; }
+  mark { background: var(--mark); color: inherit; border-radius: 2px; }
+  #pv { font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; padding: 12px 18px;
+        max-height: 16em; overflow: hidden; background: var(--code); color: var(--fg); }
+  .empty { padding: 16px 18px; color: var(--muted); }
+  .foot { display: flex; gap: 16px; padding: 8px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; }
+</style></head>
+<body>
+<div class="box" id="box">
+  <div class="in"><span class="ico">🐿️</span><span class="chip" id="chip"></span>
+    <input id="q" placeholder="Search apps, links, notes · 5:30 pm · 12*8" autocomplete="off" spellcheck="false"></div>
+  <div id="list"></div>
+  <div id="pv"></div>
+  <div class="foot" id="foot"></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const hl = (s, toks) => { let h = esc(s); for (const t of toks.filter(Boolean)) h = h.replace(new RegExp('(' + esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig'), '<mark>$1</mark>'); return h; };
+const isLink = r => /^https?:\/\/\S+$/.test(r.value.trim());
+// talk to the native app; fall back to browser behaviour so the page can be tested in a tab
+const mac = window.webkit?.messageHandlers?.sq;
+const send = m => mac ? mac.postMessage(m)
+  : m.action === 'open' ? window.open(m.url) : m.action === 'copy' ? navigator.clipboard.writeText(m.text) : null;
+
+let rows = [], sel = 0, seq = 0, grp = null;
+const PH = $('#q').placeholder;
+const FOOT = `<span><kbd>↵</kbd> <span id="verb">open</span></span><span><kbd>⌘↵</kbd> copy</span>
+  <span><kbd>tab</kbd> into group</span><span><kbd>⌘N</kbd> new</span><span><kbd>esc</kbd> close</span>`;
+
+async function search() {
+  const my = ++seq, q = $('#q').value.trim();
+  $('#chip').textContent = grp || '';
+  $('#foot').innerHTML = FOOT;
+  let r;
+  try { r = await fetch(`/api/spot?q=${encodeURIComponent(q)}${grp ? '&grp=' + encodeURIComponent(grp) : ''}`).then(x => x.json()); }
+  catch { if (my === seq) { rows = []; render('squirrel server is not responding.'); } return; }
+  if (my !== seq) return;
+  rows = r; sel = 0; render();
+}
+// app icons come from the Mac app (sqicon: scheme); in a plain browser tab they fall back to an emoji
+const icon = path => mac ? `<img src="sqicon://${encodeURI(path)}" onerror="this.replaceWith('🧩')">` : '🧩';
+function row(r, i, toks) {
+  const k = (t, h) => `<div class="r ${i === sel ? 'sel' : ''}" data-i="${i}"><span class="t">${t}</span>${h}</div>`;
+  switch (r.type) {
+    case 'calc': return k('🧮', `<span class="k big">${esc(r.title)}</span><span class="v">${esc(r.sub)}</span>`);
+    case 'time': return k('🕐', `<span class="k big">${esc(r.title)}</span><span class="v">${esc(r.sub)}</span>`);
+    case 'app': return k(icon(r.path), `<span class="k">${hl(r.name, toks)}</span><span class="v">Application</span>`);
+    case 'vault': return k('🔒', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">locked · ↵ to unlock</span></span>`);
+    case 'group': return k('📁', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">${r.count} item${r.count === 1 ? '' : 's'} · tab</span></span>`);
+    default: return k(isLink(r) ? '🔗' : '📝', `<span class="k">${r.grp && !grp ? `<span class="g">${esc(r.grp)} › </span>` : ''}${hl(r.key, toks)}</span>
+      <span class="v">${esc(r.value.split('\n')[0])}</span>`);
+  }
+}
+const VERB = {vault: 'unlock', calc: 'copy result', time: 'copy time', app: 'open app', group: 'open group'};
+function render(msg) {
+  const toks = $('#q').value.trim().split(/\s+/);
+  $('#list').innerHTML = rows.map((r, i) => row(r, i, toks)).join('')
+    || ($('#q').value.trim() || grp || msg ? `<div class="empty">${esc(msg || 'No matches.')}</div>` : '');
+  const r = rows[sel];
+  $('#pv').textContent = r?.type === 'entry' && !isLink(r) ? r.value : '';
+  $('#verb').textContent = !r ? 'open' : VERB[r.type] || (isLink(r) ? 'open' : 'copy');
+  requestAnimationFrame(() => send({action: 'height', h: $('#box').offsetHeight}));
+}
+const post = (url, body) => fetch(url, {method: 'POST', body: body && JSON.stringify(body)});
+function act(copy) {
+  const r = rows[sel];
+  if (!r) return;
+  if (r.type === 'group') { grp = r.name; $('#q').value = ''; return search(); }
+  if (r.type === 'vault') return vopen();
+  if (r.type === 'calc' || r.type === 'time') return send({action: 'copy', text: r.value});
+  if (r.type === 'app') { post('/api/apps/hit', {path: r.path}); return send({action: 'open', url: 'file://' + encodeURI(r.path)}); }
+  post(`/api/items/${r.id}/hit`);
+  if (isLink(r) && !copy) send({action: 'open', url: r.value.trim()});
+  else send({action: 'copy', text: r.value});
+}
+// ---------- passwords: names only on screen, values go straight to the clipboard ----------
+let V = null;   // vault state while it's open: {step, token, rows, msg, newPin, name, del}
+const PROMPT = {pin: 'Enter your 4-character code', pinNew: 'Choose a 4-character code (letters or digits)', pinConfirm: 'Type the same code again',
+                list: 'Search passwords', addName: 'Name of the place, e.g. home wifi', addPass: 'Password', del: ''};
+const VFOOT = {
+  list: '<span><kbd>↵</kbd> copy password</span><span><kbd>⌘N</kbd> add</span><span><kbd>⌘⌫</kbd> delete</span><span><kbd>esc</kbd> back</span>',
+  del: '<span><kbd>↵</kbd> delete</span><span><kbd>esc</kbd> cancel</span>',
+  other: '<span><kbd>↵</kbd> continue</span><span><kbd>esc</kbd> back</span>'};
+async function vapi(action, body = {}) {
+  const x = await fetch('/api/pass/' + action, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                body: JSON.stringify({...body, token: V?.token})});
+  if (x.status === 401) { vlock('Locked again. Enter your code.'); throw new Error('locked'); }
+  return x.json();
+}
+function vstep(step, msg = '') {
+  Object.assign(V, {step, msg, rows: V.rows || []});
+  const q = $('#q');
+  q.value = '';
+  q.type = ['pin', 'pinNew', 'pinConfirm', 'addPass'].includes(step) ? 'password' : 'text';
+  q.maxLength = step.startsWith('pin') ? 4 : 10000;
+  q.placeholder = step === 'addPass' ? `Password for ${V.name}` : PROMPT[step];
+  $('#chip').textContent = '🔒 passwords';
+  $('#foot').innerHTML = VFOOT[step] || VFOOT.other;
+  q.focus();
+  step === 'list' ? vsearch() : vrender();
+}
+async function vopen() { V = {}; const {pinSet} = await vapi('status'); vstep(pinSet ? 'pin' : 'pinNew', pinSet ? '' : 'First time: choose a 4-character code (letters or digits) to lock your passwords.'); }
+function vlock(msg) { if (V) { V.token = null; vstep('pin', msg); } }
+function vclose() {
+  V = null;
+  Object.assign($('#q'), {type: 'text', maxLength: 10000, placeholder: PH, value: ''});
+  search();
+}
+async function vsearch() {
+  const my = ++seq, r = await vapi('list', {q: $('#q').value});
+  if (my !== seq || !V) return;
+  V.rows = r; sel = 0; vrender();
+}
+function vrender() {
+  const list = V.step === 'list' ? V.rows.map((r, i) => `<div class="r ${i === sel ? 'sel' : ''}" data-i="${i}"><span class="t">🔑</span>
+      <span class="k">${esc(r.name)}</span><span class="v">••••••••</span></div>`).join('') : '';
+  const msg = V.msg || (V.step === 'list' && !V.rows.length
+    ? ($('#q').value.trim() ? 'No matches.' : 'No passwords yet. Press ⌘N to add one.') : '');
+  $('#list').innerHTML = list + (msg ? `<div class="empty">${esc(msg)}</div>` : '');
+  $('#pv').textContent = '';
+  requestAnimationFrame(() => send({action: 'height', h: $('#box').offsetHeight}));
+}
+async function vunlock(pin, retry) {
+  const r = await vapi('unlock', {pin});
+  if (r.token) { V.token = r.token; vstep('list'); } else vstep(retry, r.error);
+}
+async function venter(e) {
+  const val = $('#q').value;
+  switch (V.step) {
+    case 'pin': return vunlock(val, 'pin');
+    case 'pinNew': if (!/^[A-Za-z0-9]{4}$/.test(val)) return vstep('pinNew', 'Use exactly 4 letters or digits.');
+                   V.newPin = val; return vstep('pinConfirm');
+    case 'pinConfirm': if (val !== V.newPin) return vstep('pinNew', "The codes didn't match. Choose again.");
+                       return vunlock(val, 'pinNew');
+    case 'list': {
+      const r = V.rows[sel];
+      if (!r) return;
+      const {password} = await vapi('get', {id: r.id});
+      if (password !== undefined) send({action: 'copy', text: password, secret: true});
+      return;
+    }
+    case 'addName': if (!val.trim()) return; V.name = val.trim(); return vstep('addPass');
+    case 'addPass': {
+      if (!val) return;
+      const r = await vapi('add', {name: V.name, password: val});
+      return vstep('list', r.ok ? `Saved “${V.name}”.` : r.error);
+    }
+    case 'del': await vapi('delete', {id: V.del.id}); return vstep('list', `Deleted “${V.del.name}”.`);
+  }
+}
+function vkey(e) {
+  const k = e.key, inList = V.step === 'list';
+  if (inList && (k === 'ArrowDown' || k === 'ArrowUp')) {
+    e.preventDefault(); sel = Math.max(0, Math.min(sel + (k === 'ArrowDown' ? 1 : -1), V.rows.length - 1)); vrender();
+  }
+  else if (k === 'Enter') { e.preventDefault(); venter(e).catch(() => {}); }
+  else if (k === 'Escape') { e.preventDefault(); ['addName', 'addPass', 'del'].includes(V.step) ? vstep('list') : vclose(); }
+  else if (k === 'Backspace' && !$('#q').value && !e.metaKey) { e.preventDefault(); ['addName', 'addPass', 'del'].includes(V.step) ? vstep('list') : vclose(); }
+  else if (inList && e.metaKey && k === 'n') { e.preventDefault(); vstep('addName'); }
+  else if (inList && e.metaKey && k === 'Backspace' && V.rows[sel]) {
+    e.preventDefault(); V.del = V.rows[sel]; vstep('del', `Delete the password for “${V.del.name}”? It is removed from the Keychain too.`);
+  }
+}
+
+$('#q').addEventListener('input', () => {
+  if (!V) return search();
+  if (V.step === 'list') { V.msg = ''; vsearch().catch(() => {}); }
+  else if (V.step.startsWith('pin') && $('#q').value.length === 4) venter().catch(() => {});   // no need to press ↵
+});
+$('#q').addEventListener('keydown', e => {
+  if (V) return vkey(e);
+  const k = e.key;
+  if (k === 'ArrowDown' || (e.ctrlKey && k === 'n')) { e.preventDefault(); sel = Math.min(sel + 1, rows.length - 1); render(); }
+  else if (k === 'ArrowUp' || (e.ctrlKey && k === 'p')) { e.preventDefault(); sel = Math.max(sel - 1, 0); render(); }
+  else if (k === 'Enter') { e.preventDefault(); act(e.metaKey); }
+  else if (k === 'Tab') {
+    e.preventDefault();
+    const g = rows[sel]?.type === 'group' ? rows[sel] : rows.find(x => x.type === 'group');
+    if (g && !e.shiftKey) { grp = g.name; $('#q').value = ''; search(); }
+  }
+  else if (k === 'Backspace' && grp && !$('#q').value) { e.preventDefault(); grp = null; search(); }
+  else if (k === 'Escape') {
+    e.preventDefault();
+    if ($('#q').value) { $('#q').value = ''; search(); }
+    else if (grp) { grp = null; search(); }
+    else send({action: 'hide'});
+  }
+  else if (e.metaKey && k === 'n') { e.preventDefault(); send({action: 'open', url: location.origin + '/'}); }
+});
+$('#list').addEventListener('mousemove', e => { const el = e.target.closest('.r'); if (el && +el.dataset.i !== sel) { sel = +el.dataset.i; V ? vrender() : render(); } });
+$('#list').addEventListener('click', e => { if (!e.target.closest('.r')) return; V ? venter().catch(() => {}) : act(e.metaKey); });
+// called by the app every time the panel is shown: keep the last query, selected, with fresh results
+window.sqShow = () => { $('#q').focus(); $('#q').select(); search(); };
+// called by the app when the panel hides: lock the passwords again
+window.sqHide = () => { if (V) vclose(); };
+sqShow();
+</script>
+</body></html>
