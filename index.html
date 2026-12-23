@@ -103,10 +103,10 @@
 <div id="modal">
   <div class="dlg">
     <h3 id="mtitle">New entry</h3>
-    <label>Group — optional, e.g. code review (in Go to, type its initials “cr” + tab)</label>
+    <label>Group — optional, e.g. dev docs (in Go to, type its initials “dd” + tab)</label>
     <input id="g" list="glist" placeholder="none" spellcheck="false" autocomplete="off"><datalist id="glist"></datalist>
     <label>Key — what you'll search for</label>
-    <input id="k" placeholder="all express warehouse query" spellcheck="false">
+    <input id="k" placeholder="e.g. docker cleanup command" spellcheck="false">
     <label>Value — what gets copied</label>
     <textarea id="v" placeholder="SELECT …" spellcheck="false"></textarea>
     <div class="bar">
@@ -272,7 +272,7 @@ function showPal() {
   $('#pal').classList.add('open'); $('#pq').focus(); psearch();
 }
 function hidePal() { $('#pal').classList.remove('open'); $('#q').focus(); }
-// how well a group name matches what was typed: "cr" → "code review" by initials
+// how well a group name matches what was typed: "dd" → "dev docs" by initials
 function gscore(name, q) {
   const n = name.toLowerCase(), ini = n.split(/\s+/).map(w => w[0]).join('');
   if (!q) return 4;

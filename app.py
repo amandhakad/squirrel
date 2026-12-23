@@ -24,6 +24,8 @@ if "grp" not in [c[1] for c in db.execute("PRAGMA table_info(items)")]:
 db.execute("CREATE TABLE IF NOT EXISTS app_hits(path TEXT PRIMARY KEY, hits INTEGER DEFAULT 0)")
 db.execute("CREATE TABLE IF NOT EXISTS secrets(id INTEGER PRIMARY KEY, name TEXT NOT NULL, hits INTEGER DEFAULT 0, updated REAL)")
 db.execute("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)")
+db.execute("""CREATE TABLE IF NOT EXISTS todos(id INTEGER PRIMARY KEY, text TEXT NOT NULL,
+  done INTEGER DEFAULT 0, pos REAL, created REAL, done_at REAL)""")
 lock = threading.Lock()
 items = []  # in-memory cache: search never touches disk
 
@@ -117,7 +119,7 @@ def name_score(n, q):
     if n.startswith(q): return 12
     if ini == q and len(q) > 1: return 11
     if re.search(r"(^|\W)" + re.escape(q), n): return 8
-    if q in ini and len(q) > 1: return 7   # "cr" -> github Code Review
+    if q in ini and len(q) > 1: return 7   # "gs" -> "Google Sheets", also mid-name
     if q in n: return 3
     return 0
 
@@ -151,36 +153,53 @@ def calc(q):
 
 
 def clock(mins, zone=""):
-    """minutes since midnight -> '5:30 AM IST' (+ day shift)"""
+    """minutes since midnight -> '5:30 AM UTC' (+ day shift)"""
     shift = " (next day)" if mins >= 1440 else " (prev day)" if mins < 0 else ""
     h, m = divmod(mins % 1440, 60)
     return f"{(h % 12) or 12}:{m:02d} {'AM' if h < 12 else 'PM'} {zone}{shift}"
 
 
 def times(q):
-    """'5:30 am', '5:50pm', '17:50', '5pm utc' -> IST/UTC conversions."""
-    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(ist|utc)?", q)
+    """'5:30 am', '5:50pm', '17:50', '5pm utc' -> conversions between the Mac's timezone and UTC."""
+    lt = time.localtime()
+    local, off = lt.tm_zone, lt.tm_gmtoff // 60   # e.g. "CET", +60 (follows daylight saving)
+    if off == 0: return []                        # local time already is UTC
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(" + re.escape(local.lower()) + r"|local|utc)?", q)
     if not m or not (m[2] or m[3]): return []
     h, mi, ap, zone = int(m[1]), int(m[2] or 0), m[3], m[4]
     if mi > 59 or (ap and not 1 <= h <= 12) or h > 23: return []
     if ap: h = h % 12 + (12 if ap == "pm" else 0)
     t, out = h * 60 + mi, []
-    if zone in (None, "ist"):
-        r = clock(t - 330, "UTC")
-        out.append({"type": "time", "title": f"{clock(t, 'IST')}  =  {r}", "sub": "IST → UTC", "value": r})
+    if zone != "utc":
+        r = clock(t - off, "UTC")
+        out.append({"type": "time", "title": f"{clock(t, local)}  =  {r}", "sub": f"{local} → UTC", "value": r})
     if zone in (None, "utc"):
-        r = clock(t + 330, "IST")
-        out.append({"type": "time", "title": f"{clock(t, 'UTC')}  =  {r}", "sub": "UTC → IST", "value": r})
+        r = clock(t + off, local)
+        out.append({"type": "time", "title": f"{clock(t, 'UTC')}  =  {r}", "sub": f"UTC → {local}", "value": r})
     return out
 
 
+def todo_list():
+    """Open todos in their order, then the 10 most recently finished."""
+    cols = "id, text, done, created, done_at"
+    rows = db.execute(f"SELECT {cols} FROM todos WHERE done=0 ORDER BY pos").fetchall() + \
+        db.execute(f"SELECT {cols} FROM todos WHERE done=1 ORDER BY done_at DESC LIMIT 10").fetchall()
+    return [dict(id=r[0], text=r[1], done=bool(r[2]), created=r[3], done_at=r[4]) for r in rows]
+
+
 def spot(q, grp=None, limit=8):
-    q = q.strip().lower()
+    raw = q.strip()
+    q = raw.lower()
     if grp is not None:
         return [dict(public(i), type="entry") for i in search(q, limit, grp=grp)]
     top = [] if not q else times(q) or ([{"type": "calc", "title": "= " + c, "sub": q, "value": c}]
                                         if (c := calc(q)) is not None else [])
+    if q.startswith("todo ") and raw[5:].strip():
+        top = [{"type": "todoadd", "text": raw[5:].strip()}] + top
     ranked = []   # (score, row)
+    if q and (sc := max(name_score(n, q) for n in ("todo", "todos", "tasks"))):
+        n_open = db.execute("SELECT COUNT(*) FROM todos WHERE done=0").fetchone()[0]
+        ranked.append((sc + 1, {"type": "todos", "name": "todo", "open": n_open}))
     if q and (sc := name_score("passwords", q)):
         ranked.append((sc + 1, {"type": "vault", "name": "passwords"}))
     for g in groups():
@@ -318,6 +337,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/spot":
             qs = parse_qs(u.query)
             return self.send(200, spot(qs.get("q", [""])[0], qs["grp"][0] if "grp" in qs else None))
+        if u.path == "/api/todos":
+            return self.send(200, todo_list())
         if u.path == "/api/groups":
             links = parse_qs(u.query).get("links", [""])[0] == "1"
             return self.send(200, groups(links))
@@ -329,6 +350,8 @@ class H(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if p.startswith("/api/pass/"):
             return self.passwords(p[10:])
+        if p == "/api/todos" or p.startswith("/api/todos/"):
+            return self.todos(p)
         with lock:
             if p == "/api/items":
                 d = self.body()
@@ -398,6 +421,45 @@ class H(BaseHTTPRequestHandler):
                 db.execute("DELETE FROM secrets WHERE id=?", (d.get("id"),)); db.commit()
                 return self.send(200, {"ok": True})
         self.send(404, {"error": "not found"})
+
+    def todos(self, p):
+        """POST /api/todos {text, done?} add · /api/todos/<id> {text?, done?} update ·
+        /api/todos/<id>/delete · /api/todos/<id>/move {dir: -1|1}"""
+        d, now = self.body(), time.time()
+        with lock:
+            if p == "/api/todos":
+                text = (d.get("text") or "").strip()
+                if not text:
+                    return self.send(400, {"error": "text required"})
+                pos = (db.execute("SELECT MAX(pos) FROM todos").fetchone()[0] or 0) + 1
+                done = 1 if d.get("done") else 0
+                cur = db.execute("INSERT INTO todos(text, done, pos, created, done_at) VALUES(?,?,?,?,?)",
+                                 (text, done, pos, now, now if done else None))
+                db.commit()
+                return self.send(200, {"id": cur.lastrowid})
+            m = re.fullmatch(r"/api/todos/(\d+)(/delete|/move)?", p)
+            if not m:
+                return self.send(404, {"error": "not found"})
+            tid, action = int(m[1]), m[2]
+            if action == "/delete":
+                db.execute("DELETE FROM todos WHERE id=?", (tid,))
+            elif action == "/move":   # swap places with the open todo above/below
+                me = db.execute("SELECT pos FROM todos WHERE id=?", (tid,)).fetchone()
+                if me:
+                    up = d.get("dir", 1) < 0
+                    other = db.execute("SELECT id, pos FROM todos WHERE done=0 AND pos " + ("<" if up else ">") +
+                                       " ? ORDER BY pos " + ("DESC" if up else "ASC") + " LIMIT 1", (me[0],)).fetchone()
+                    if other:
+                        db.execute("UPDATE todos SET pos=? WHERE id=?", (other[1], tid))
+                        db.execute("UPDATE todos SET pos=? WHERE id=?", (me[0], other[0]))
+            else:
+                if (text := (d.get("text") or "").strip()):
+                    db.execute("UPDATE todos SET text=? WHERE id=?", (text, tid))
+                if "done" in d:
+                    db.execute("UPDATE todos SET done=?, done_at=? WHERE id=?",
+                               (1 if d["done"] else 0, now if d["done"] else None, tid))
+            db.commit()
+        self.send(200, {"ok": True})
 
     def log_message(self, *a):
         pass

@@ -1,6 +1,6 @@
 # squirrel 🐿️
 
-A personal, offline Spotlight replacement for macOS. Press **⌘Space** anywhere to search your own snippets (SQL queries, notes, links), launch apps, do quick maths, convert times between IST and UTC, and copy passwords behind a code.
+An offline Spotlight replacement for macOS. Press **⌘Space** anywhere to search your own snippets, notes and links, launch apps, do quick maths, convert times to UTC, format JSON, keep a todo list, and copy passwords behind a code.
 
 - **Small:** a stdlib-only Python server, two HTML pages and about 200 lines of Swift. No dependencies to install.
 - **Offline:** no cloud, no AI, no telemetry. Your data is one SQLite file, and passwords live in the macOS Keychain.
@@ -10,13 +10,15 @@ A personal, offline Spotlight replacement for macOS. Press **⌘Space** anywhere
 
 | Type in the panel | You get | ↵ does |
 |---|---|---|
-| `express wh` | Your saved snippets and notes, ranked (matches in the key count most) | Copies it |
-| `jira` | Saved links | Opens it in your browser |
-| `cr` then **Tab**, then `magento` | Steps into a group, matched by initials (`cr` → "**c**ode **r**eview"), then searches inside it | Opens or copies |
-| `slack`, `term`, `gc` | Installed apps, with their icons, also matched by initials (`gc` → Google Chrome) | Launches it |
+| `docker clean` | Your saved snippets and notes, ranked (matches in the key count most) | Copies it |
+| `calendar` | Saved links (any entry whose value is a URL) | Opens it in your browser |
+| `dd` then **Tab**, then `api` | Steps into a group, matched by initials (`dd` → "**d**ev **d**ocs"), then searches inside it | Opens or copies |
+| `safari`, `term`, `gc` | Installed apps, with their icons, also matched by initials (`gc` → Google Chrome) | Launches it |
 | `23*4.5`, `(2+3)^2`, `1,200 / 7` | `= 103.5` | Copies the result |
-| `5:30 am`, `5:50pm`, `17:50`, `9pm utc` | `5:30 AM IST = 12:00 AM UTC`, and the other direction | Copies the converted time |
-| `pass` | 🔒 passwords: enter your 4-character code, then pick a place | Copies the password |
+| `9:30 am`, `5:50pm`, `17:50`, `9pm utc` | The time in your Mac's timezone converted to UTC, and the other way round | Copies the converted time |
+| `{"a": [1, 2]}` (pasted) | The JSON formatted and coloured in a scrollable box | Copies it formatted (⌘↵: minified) |
+| `todo` | Your todo list (see below). `todo buy milk` adds a task straight away. | Opens the list |
+| `pass` | 🔒 passwords: enter your 4-character code, then pick one | Copies the password |
 
 Things you use often move up the results.
 
@@ -24,7 +26,7 @@ There is also a full web UI at <http://localhost:4004> for adding, editing and d
 
 ## Requirements
 
-- macOS. Tested on macOS 27; it should work on any recent version.
+- A recent version of macOS.
 - `python3`. The macOS one or Homebrew's both work.
 - Xcode Command Line Tools (`xcode-select --install`), for `swiftc`.
 
@@ -66,9 +68,24 @@ Then run `launchctl kickstart -k gui/$(id -u)/com.squirrel.spotlight` so squirre
 | ⌘⌫ | In passwords: delete the selected password |
 | Esc | Clear the search, then leave the group, then close |
 
+## Todo list
+
+Typing `todo` opens the list straight away. If an entry, app or group is also named "todo…", the list is shown as the top result instead, and ↵ opens it.
+
+| Key | Action |
+|---|---|
+| Type, then ↵ | Add a task |
+| ↵ on an empty box, ⌘D, or click the circle | Mark the selected task done or not done |
+| ⌘E or double-click | Edit; ↵ saves, Esc cancels |
+| ⌘⌫ | Delete; ⌘Z brings it back |
+| ⌥↑ ⌥↓ | Move the task up or down |
+| Esc, or ⌫ on an empty box | Back to search |
+
+Open tasks are listed in your order. The 10 most recently finished show below them, struck through.
+
 ## Passwords
 
-- **Where values are kept:** in the **macOS Keychain**, under the service name `squirrel-passwords`. `squirrel.db` only stores the names of the places.
+- **Where values are kept:** in the **macOS Keychain**, under the service name `squirrel-passwords`. `squirrel.db` only stores their names.
 - **The first time** you open 🔒 passwords, you choose a code of exactly **4 letters or digits**, such as `ab12`. Case matters. It unlocks as soon as you type the 4th character.
 - **Locking:** passwords lock again when the panel closes, or after 2 minutes without use.
 - **Wrong codes:** after 5 wrong codes, squirrel locks for 30 seconds, then 60, 120 and so on, up to an hour.
@@ -91,7 +108,7 @@ Then run `launchctl kickstart -k gui/$(id -u)/com.squirrel.spotlight` so squirre
 
 | Path | What |
 |---|---|
-| `squirrel.db` | Your entries, groups, how often each is used, and password names. Not committed to git. |
+| `squirrel.db` | Your entries, groups, todos, how often each is used, and password names. Not committed to git. |
 | `squirrel.log` | Server output. Not committed to git. |
 | Keychain → `squirrel-passwords` | Password values |
 | `~/Library/LaunchAgents/com.squirrel*.plist` | Login items, generated by `install.sh` |
@@ -114,7 +131,7 @@ These environment variables are read by `app.py`:
 ⌘Space ─▶ Squirrel.app (Swift: hotkey, floating panel, clipboard, app icons)
               │  shows http://127.0.0.1:4004/spotlight in a WKWebView
               ▼
-          app.py (Python stdlib: ranking, apps, calculator, times, passwords)
+          app.py (Python stdlib: ranking, apps, calculator, times, todos, passwords)
               │
               ├─ squirrel.db (SQLite)
               └─ macOS Keychain (password values, via /usr/bin/security)
@@ -138,4 +155,7 @@ Changes to the HTML pages take effect when the page is next loaded. For the pane
 | `POST /api/items` `{id?, key, value, grp}` | Create, or update if `id` is given |
 | `POST /api/items/<id>/hit` · `/delete` | Count a use · delete |
 | `POST /api/apps/hit` `{path}` | Count an app launch |
+| `GET /api/todos` | Open todos, then the 10 most recently finished |
+| `POST /api/todos` `{text, done?}` | Add a todo |
+| `POST /api/todos/<id>` `{text?, done?}` · `/delete` · `/move` `{dir}` | Edit or mark done · delete · move up (`-1`) or down (`1`) |
 | `POST /api/pass/status · unlock · list · get · add · delete` | Passwords. Every action except `status` and `unlock` needs the token that `unlock` returns. |

@@ -13,7 +13,7 @@ final class Panel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-// sqicon:///Applications/Slack.app -> that app's icon as PNG, cached
+// sqicon:///Applications/Safari.app -> that app's icon as PNG, cached
 final class IconScheme: NSObject, WKURLSchemeHandler {
     var cache: [String: Data] = [:]
     func webView(_ w: WKWebView, start task: WKURLSchemeTask) {

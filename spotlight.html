@@ -35,6 +35,14 @@
   #pv.json:hover { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
   .jk { color: var(--accent); } .js { color: #4f8a4a; } .jn { color: #3b72b5; } .jb { color: #9a5bb0; }
   @media (prefers-color-scheme: dark) { .js { color: #9fc48a; } .jn { color: #8fb4e0; } .jb { color: #c99bd8; } }
+  .r.todo .k { white-space: normal; max-width: 80%; flex: 1; }
+  .chk { width: 18px; height: 18px; border: 2px solid var(--muted); border-radius: 50%; display: inline-flex;
+         align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; cursor: pointer; flex: none; }
+  .chk:hover { border-color: var(--accent); }
+  .r.done .chk { background: var(--accent); border-color: var(--accent); }
+  .r.done .k { text-decoration: line-through; color: var(--muted); font-weight: 400; }
+  .r.editing { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .r.todo .v { flex: none; }
   .empty { padding: 16px 18px; color: var(--muted); }
   .foot { display: flex; gap: 16px; padding: 8px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; }
@@ -89,7 +97,12 @@ async function search() {
   try { r = await fetch(`/api/spot?q=${encodeURIComponent(q)}${grp ? '&grp=' + encodeURIComponent(grp) : ''}`).then(x => x.json()); }
   catch { if (my === seq) { rows = []; render('squirrel server is not responding.'); } return; }
   if (my !== seq) return;
-  rows = r; sel = 0; render();
+  rows = r; sel = 0;
+  // typing "todo" opens the list straight away, unless something else is also named todo…
+  // (an entry, app or group): then the list is just the top row and ↵ opens it
+  const clash = rows.some(x => x.type !== 'todos' && (x.key || x.name || '').toLowerCase().startsWith('todo'));
+  if (!grp && /^todo$/i.test(q) && !clash) return topen();
+  render();
 }
 // app icons come from the Mac app (sqicon: scheme); in a plain browser tab they fall back to an emoji
 const icon = path => mac ? `<img src="sqicon://${encodeURI(path)}" onerror="this.replaceWith('🧩')">` : '🧩';
@@ -101,13 +114,15 @@ function row(r, i, toks) {
     case 'app': return k(icon(r.path), `<span class="k">${hl(r.name, toks)}</span><span class="v">Application</span>`);
     case 'json': return k('🧾', `<span class="k">${esc(r.title)}</span><span class="v">click the preview to copy</span>`);
     case 'jsonerr': return k('⚠️', `<span class="k">${esc(r.title)}</span>`);
+    case 'todos': return k('☑️', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">${r.open} open · ↵</span></span>`);
+    case 'todoadd': return k('➕', `<span class="k">Add todo: ${esc(r.text)}</span>`);
     case 'vault': return k('🔒', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">locked · ↵ to unlock</span></span>`);
     case 'group': return k('📁', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">${r.count} item${r.count === 1 ? '' : 's'} · tab</span></span>`);
     default: return k(isLink(r) ? '🔗' : '📝', `<span class="k">${r.grp && !grp ? `<span class="g">${esc(r.grp)} › </span>` : ''}${hl(r.key, toks)}</span>
       <span class="v">${esc(r.value.split('\n')[0])}</span>`);
   }
 }
-const VERB = {json: 'copy formatted', jsonerr: '—', vault: 'unlock', calc: 'copy result', time: 'copy time', app: 'open app', group: 'open group'};
+const VERB = {todos: 'open list', todoadd: 'add todo', json: 'copy formatted', jsonerr: '—', vault: 'unlock', calc: 'copy result', time: 'copy time', app: 'open app', group: 'open group'};
 function render(msg) {
   const toks = $('#q').value.trim().split(/\s+/);
   $('#list').innerHTML = rows.map((r, i) => row(r, i, toks)).join('')
@@ -125,6 +140,8 @@ function act(copy) {
   if (!r) return;
   if (r.type === 'group') { grp = r.name; $('#q').value = ''; return search(); }
   if (r.type === 'vault') return vopen();
+  if (r.type === 'todos') return topen();
+  if (r.type === 'todoadd') return topen(r.text);
   if (r.type === 'json') return send({action: 'copy', text: copy ? r.min : r.pretty});   // ⌘↵ = minified
   if (r.type === 'jsonerr') return;
   if (r.type === 'calc' || r.type === 'time') return send({action: 'copy', text: r.value});
@@ -222,12 +239,95 @@ function vkey(e) {
   }
 }
 
+// ---------- todo list ----------
+let T = null;   // {items, editing: id, msg, lastDel} while the list is open
+const TFOOT = `<span><kbd>↵</kbd> add · on empty: done</span><span><kbd>⌘E</kbd> edit</span><span><kbd>⌘⌫</kbd> delete</span>
+  <span><kbd>⌥↑↓</kbd> move</span><span><kbd>esc</kbd> back</span>`;
+const tapi = (path, body) => fetch('/api/todos' + path, body === undefined ? {}
+  : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(x => x.json());
+const ago = t => { const s = Date.now() / 1000 - t;
+  return s < 60 ? 'now' : s < 3600 ? Math.floor(s / 60) + 'm' : s < 86400 ? Math.floor(s / 3600) + 'h' : Math.floor(s / 86400) + 'd'; };
+
+async function topen(text) {
+  ++seq;   // drop any search still in flight
+  T = {items: [], editing: null, msg: ''};
+  Object.assign($('#q'), {value: '', placeholder: 'Add a todo and press ↵'});
+  $('#foot').innerHTML = TFOOT;
+  $('#q').focus();
+  if (text) { const {id} = await tapi('', {text}); T.msg = `Added “${text}”.`; return tload(id); }
+  tload();
+}
+async function tload(selectId) {
+  const items = await tapi('');
+  if (!T) return;
+  T.items = items;
+  const i = selectId === undefined ? -1 : items.findIndex(t => t.id === selectId);
+  sel = i >= 0 ? i : Math.min(sel, Math.max(items.length - 1, 0));
+  trender();
+}
+function trender() {
+  const open = T.items.filter(t => !t.done).length;
+  $('#chip').textContent = T.editing ? '✏️ editing' : `☑️ todo · ${open} open`;
+  $('#list').innerHTML = T.items.map((t, i) => `
+    <div class="r todo ${i === sel ? 'sel' : ''} ${t.done ? 'done' : ''} ${T.editing === t.id ? 'editing' : ''}" data-i="${i}">
+      <span class="chk" data-chk="1">${t.done ? '✓' : ''}</span><span class="k">${esc(t.text)}</span>
+      <span class="v">${t.done ? 'done ' + ago(t.done_at) : ago(t.created)}</span></div>`).join('')
+    + (T.msg ? `<div class="empty">${esc(T.msg)}</div>`
+       : T.items.length ? '' : '<div class="empty">Nothing to do 🎉 Type a todo and press ↵.</div>');
+  $('#pv').classList.remove('json'); $('#pv').textContent = '';
+  requestAnimationFrame(() => send({action: 'height', h: $('#box').offsetHeight}));
+}
+const tsel = () => T.items[sel];
+async function ttoggle(t) { T.msg = ''; await tapi('/' + t.id, {done: !t.done}); tload(t.id); }
+function tedit(t) { T.editing = t.id; $('#q').value = t.text; $('#q').select(); trender(); }
+async function tdelete(t) {
+  await tapi(`/${t.id}/delete`, {});
+  T.lastDel = t; T.msg = `Deleted “${t.text}”. ⌘Z to undo.`; tload();
+}
+async function tenter() {
+  const val = $('#q').value.trim(), t = tsel();
+  if (T.editing) {
+    const id = T.editing; T.editing = null; $('#q').value = '';
+    if (val) await tapi('/' + id, {text: val});
+    return tload(id);
+  }
+  if (val) { $('#q').value = ''; T.msg = ''; const {id} = await tapi('', {text: val}); return tload(id); }
+  if (t) ttoggle(t);
+}
+function tclose() { T = null; Object.assign($('#q'), {placeholder: PH, value: ''}); search(); }
+function tkey(e) {
+  const k = e.key, t = tsel(), empty = !$('#q').value;
+  if (k === 'ArrowDown' || k === 'ArrowUp') {
+    e.preventDefault();
+    const dir = k === 'ArrowDown' ? 1 : -1;
+    if (e.altKey && t && !t.done) return tapi(`/${t.id}/move`, {dir}).then(() => tload(t.id));
+    sel = Math.max(0, Math.min(sel + dir, T.items.length - 1)); trender();
+  }
+  else if (k === 'Enter') { e.preventDefault(); tenter(); }
+  else if (e.metaKey && k === 'e' && t) { e.preventDefault(); tedit(t); }
+  else if (e.metaKey && k === 'd' && t) { e.preventDefault(); ttoggle(t); }
+  else if (e.metaKey && k === 'Backspace' && t && !T.editing) { e.preventDefault(); tdelete(t); }
+  else if (e.metaKey && k === 'z' && T.lastDel && empty) {
+    e.preventDefault(); const d = T.lastDel; T.lastDel = null; T.msg = '';
+    tapi('', {text: d.text, done: d.done}).then(r => tload(r.id));
+  }
+  else if (k === 'Escape') {
+    e.preventDefault();
+    if (T.editing) { T.editing = null; $('#q').value = ''; trender(); }
+    else if (!empty) $('#q').value = '';
+    else tclose();
+  }
+  else if (k === 'Backspace' && empty && !e.metaKey && !T.editing) { e.preventDefault(); tclose(); }
+}
+
 $('#q').addEventListener('input', () => {
+  if (T) return;
   if (!V) return search();
   if (V.step === 'list') { V.msg = ''; vsearch().catch(() => {}); }
   else if (V.step.startsWith('pin') && $('#q').value.length === 4) venter().catch(() => {});   // no need to press ↵
 });
 $('#q').addEventListener('keydown', e => {
+  if (T) return tkey(e);
   if (V) return vkey(e);
   const k = e.key;
   if (k === 'ArrowDown' || (e.ctrlKey && k === 'n')) { e.preventDefault(); sel = Math.min(sel + 1, rows.length - 1); render(); }
@@ -248,12 +348,18 @@ $('#q').addEventListener('keydown', e => {
   else if (e.metaKey && k === 'n') { e.preventDefault(); send({action: 'open', url: location.origin + '/'}); }
 });
 $('#pv').addEventListener('click', () => { const r = rows[sel]; if (!V && r?.type === 'json') send({action: 'copy', text: r.pretty}); });
-$('#list').addEventListener('mousemove', e => { const el = e.target.closest('.r'); if (el && +el.dataset.i !== sel) { sel = +el.dataset.i; V ? vrender() : render(); } });
-$('#list').addEventListener('click', e => { if (!e.target.closest('.r')) return; V ? venter().catch(() => {}) : act(e.metaKey); });
+$('#list').addEventListener('mousemove', e => { const el = e.target.closest('.r'); if (el && +el.dataset.i !== sel) { sel = +el.dataset.i; T ? trender() : V ? vrender() : render(); } });
+$('#list').addEventListener('click', e => {
+  const el = e.target.closest('.r');
+  if (!el) return;
+  if (T) { sel = +el.dataset.i; e.target.closest('[data-chk]') ? ttoggle(tsel()) : trender(); $('#q').focus(); return; }
+  V ? venter().catch(() => {}) : act(e.metaKey);
+});
+$('#list').addEventListener('dblclick', e => { const el = e.target.closest('.r'); if (T && el && !e.target.closest('[data-chk]')) { sel = +el.dataset.i; tedit(tsel()); } });
 // called by the app every time the panel is shown: keep the last query, selected, with fresh results
 window.sqShow = () => { $('#q').focus(); $('#q').select(); search(); };
 // called by the app when the panel hides: lock the passwords again
-window.sqHide = () => { if (V) vclose(); };
+window.sqHide = () => { if (V) vclose(); if (T) tclose(); };
 sqShow();
 </script>
 </body></html>
