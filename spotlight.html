@@ -31,6 +31,10 @@
   mark { background: var(--mark); color: inherit; border-radius: 2px; }
   #pv { font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; padding: 12px 18px;
         max-height: 16em; overflow: hidden; background: var(--code); color: var(--fg); }
+  #pv.json { max-height: 440px; overflow: auto; cursor: copy; tab-size: 2; }
+  #pv.json:hover { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
+  .jk { color: var(--accent); } .js { color: #4f8a4a; } .jn { color: #3b72b5; } .jb { color: #9a5bb0; }
+  @media (prefers-color-scheme: dark) { .js { color: #9fc48a; } .jn { color: #8fb4e0; } .jb { color: #c99bd8; } }
   .empty { padding: 16px 18px; color: var(--muted); }
   .foot { display: flex; gap: 16px; padding: 8px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; }
@@ -58,10 +62,29 @@ const PH = $('#q').placeholder;
 const FOOT = `<span><kbd>↵</kbd> <span id="verb">open</span></span><span><kbd>⌘↵</kbd> copy</span>
   <span><kbd>tab</kbd> into group</span><span><kbd>⌘N</kbd> new</span><span><kbd>esc</kbd> close</span>`;
 
+// pasted JSON: show it formatted instead of searching
+function asJSON(q) {
+  if (!/^[\[{]/.test(q)) return null;
+  try {
+    const v = JSON.parse(q), n = Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : 0;
+    return {type: 'json', pretty: JSON.stringify(v, null, 2), min: JSON.stringify(v),
+            title: Array.isArray(v) ? `JSON array · ${n} item${n === 1 ? '' : 's'}` : `JSON object · ${n} key${n === 1 ? '' : 's'}`};
+  } catch (e) {
+    return q.length > 1 ? {type: 'jsonerr', title: 'Not valid JSON: ' + e.message} : null;
+  }
+}
+// colour keys, strings, numbers and true/false/null
+const jhl = s => s.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]))
+  .replace(/("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+           (m, str, colon, kw) => str ? `<span class="${colon ? 'jk' : 'js'}">${str}</span>${colon || ''}`
+                                      : `<span class="${kw ? 'jb' : 'jn'}">${m}</span>`);
+
 async function search() {
   const my = ++seq, q = $('#q').value.trim();
   $('#chip').textContent = grp || '';
   $('#foot').innerHTML = FOOT;
+  const j = !grp && asJSON(q);
+  if (j) { rows = [j]; sel = 0; render(); $('#pv').scrollTop = 0; return; }
   let r;
   try { r = await fetch(`/api/spot?q=${encodeURIComponent(q)}${grp ? '&grp=' + encodeURIComponent(grp) : ''}`).then(x => x.json()); }
   catch { if (my === seq) { rows = []; render('squirrel server is not responding.'); } return; }
@@ -76,19 +99,23 @@ function row(r, i, toks) {
     case 'calc': return k('🧮', `<span class="k big">${esc(r.title)}</span><span class="v">${esc(r.sub)}</span>`);
     case 'time': return k('🕐', `<span class="k big">${esc(r.title)}</span><span class="v">${esc(r.sub)}</span>`);
     case 'app': return k(icon(r.path), `<span class="k">${hl(r.name, toks)}</span><span class="v">Application</span>`);
+    case 'json': return k('🧾', `<span class="k">${esc(r.title)}</span><span class="v">click the preview to copy</span>`);
+    case 'jsonerr': return k('⚠️', `<span class="k">${esc(r.title)}</span>`);
     case 'vault': return k('🔒', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">locked · ↵ to unlock</span></span>`);
     case 'group': return k('📁', `<span class="k">${hl(r.name, toks)}</span><span class="v"><span class="tag">${r.count} item${r.count === 1 ? '' : 's'} · tab</span></span>`);
     default: return k(isLink(r) ? '🔗' : '📝', `<span class="k">${r.grp && !grp ? `<span class="g">${esc(r.grp)} › </span>` : ''}${hl(r.key, toks)}</span>
       <span class="v">${esc(r.value.split('\n')[0])}</span>`);
   }
 }
-const VERB = {vault: 'unlock', calc: 'copy result', time: 'copy time', app: 'open app', group: 'open group'};
+const VERB = {json: 'copy formatted', jsonerr: '—', vault: 'unlock', calc: 'copy result', time: 'copy time', app: 'open app', group: 'open group'};
 function render(msg) {
   const toks = $('#q').value.trim().split(/\s+/);
   $('#list').innerHTML = rows.map((r, i) => row(r, i, toks)).join('')
     || ($('#q').value.trim() || grp || msg ? `<div class="empty">${esc(msg || 'No matches.')}</div>` : '');
   const r = rows[sel];
-  $('#pv').textContent = r?.type === 'entry' && !isLink(r) ? r.value : '';
+  $('#pv').classList.toggle('json', r?.type === 'json');
+  if (r?.type === 'json') $('#pv').innerHTML = jhl(r.pretty);
+  else $('#pv').textContent = r?.type === 'entry' && !isLink(r) ? r.value : '';
   $('#verb').textContent = !r ? 'open' : VERB[r.type] || (isLink(r) ? 'open' : 'copy');
   requestAnimationFrame(() => send({action: 'height', h: $('#box').offsetHeight}));
 }
@@ -98,6 +125,8 @@ function act(copy) {
   if (!r) return;
   if (r.type === 'group') { grp = r.name; $('#q').value = ''; return search(); }
   if (r.type === 'vault') return vopen();
+  if (r.type === 'json') return send({action: 'copy', text: copy ? r.min : r.pretty});   // ⌘↵ = minified
+  if (r.type === 'jsonerr') return;
   if (r.type === 'calc' || r.type === 'time') return send({action: 'copy', text: r.value});
   if (r.type === 'app') { post('/api/apps/hit', {path: r.path}); return send({action: 'open', url: 'file://' + encodeURI(r.path)}); }
   post(`/api/items/${r.id}/hit`);
@@ -218,6 +247,7 @@ $('#q').addEventListener('keydown', e => {
   }
   else if (e.metaKey && k === 'n') { e.preventDefault(); send({action: 'open', url: location.origin + '/'}); }
 });
+$('#pv').addEventListener('click', () => { const r = rows[sel]; if (!V && r?.type === 'json') send({action: 'copy', text: r.pretty}); });
 $('#list').addEventListener('mousemove', e => { const el = e.target.closest('.r'); if (el && +el.dataset.i !== sel) { sel = +el.dataset.i; V ? vrender() : render(); } });
 $('#list').addEventListener('click', e => { if (!e.target.closest('.r')) return; V ? venter().catch(() => {}) : act(e.metaKey); });
 // called by the app every time the panel is shown: keep the last query, selected, with fresh results

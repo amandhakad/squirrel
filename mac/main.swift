@@ -50,6 +50,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMess
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)   // no Dock icon, no app menu
 
+        // ⌘V/⌘C/⌘X/⌘A/⌘Z reach text fields through the Edit menu, so give the app a (hidden) one
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem()
+        editItem.submenu = edit
+        let mainMenu = NSMenu()
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+
         let cfg = WKWebViewConfiguration()
         cfg.userContentController.add(self, name: "sq")
         cfg.setURLSchemeHandler(icons, forURLScheme: "sqicon")
